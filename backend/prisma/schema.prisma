@@ -1,0 +1,372 @@
+// BioFlovit — modelo de dados (MySQL/MariaDB).
+//
+// Decisões (contrato em docs/ARQUITETURA.md):
+// - User é a identidade única de autenticação; Representative e Professional
+//   são perfis 1:1. Assim a chave estrangeira prova o tipo do vínculo: um
+//   profissional aponta para um representante, não para um usuário genérico.
+// - IDs internos são UUID; IDs externos da Yampi são BigInt (strings na API),
+//   para não perder precisão em JavaScript.
+// - Dinheiro é Decimal(12,2), nunca float.
+// - Sem dados do comprador (CPF, endereço, telefone, token): o BioFlovit só
+//   precisa atribuir vendas por cupom (minimização LGPD).
+// - Sem exclusão física no MVP: `active` desativa e preserva o histórico.
+// - Tabelas e colunas em snake_case no banco; camelCase no cliente Prisma.
+
+// Geração do Prisma Client usado pela API e pelos scripts.
+generator client {
+  provider      = "prisma-client-js"
+  // Hostinger é CloudLinux/RHEL com OpenSSL 3: sem o target rhel, o
+  // prisma generate no servidor baixa só o engine debian-openssl-1.1.x,
+  // que dá panic nas queries. "native" mantém o desenvolvimento local.
+  binaryTargets = ["native", "rhel-openssl-3.0.x"]
+}
+
+// Banco MySQL/MariaDB; a URL de conexão vem só da variável de ambiente
+// DATABASE_URL (nenhum endereço ou credencial neste arquivo).
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// Papel de acesso (RBAC): ADMIN vê e revisa tudo; REPRESENTATIVE vê a
+// própria carteira de profissionais e as vendas dela; PROFESSIONAL vê só
+// os próprios dados, vendas e solicitações. O papel mora no User e os
+// guards da API barram rota fora do papel (ex.: representante recebe 403
+// nas solicitações, que são só do admin).
+enum Role {
+  ADMIN
+  REPRESENTATIVE
+  PROFESSIONAL
+}
+
+// Categoria do profissional de saúde cadastrado. Não é só médico: a
+// categoria define qual conselho/registro faz sentido (ver RegistrationType).
+enum ProfessionalType {
+  PHYSICIAN
+  NUTRITIONIST
+  DENTIST
+  PHYSIOTHERAPIST
+  PSYCHOLOGIST
+  NURSE
+  PHARMACIST
+  OTHER
+}
+
+// CRM não é universal: cada categoria tem o seu conselho.
+// Conselho de registro profissional: CRM (médico), CRN (nutricionista),
+// CRO (dentista), CREFITO (fisioterapeuta), CRP (psicólogo), COREN
+// (enfermeiro), CRF (farmacêutico) ou OTHER. CRM não é universal.
+enum RegistrationType {
+  CRM
+  CRN
+  CRO
+  CREFITO
+  CRP
+  COREN
+  CRF
+  OTHER
+}
+
+// Tipo de solicitação do profissional: SAMPLE (amostra de produto) ou
+// CONGRESS (bolsa/ajuda para congresso ou evento). Cada tipo usa um
+// conjunto próprio de campos em ProfessionalRequest.
+enum ProfessionalRequestType {
+  SAMPLE
+  CONGRESS
+}
+
+// Ciclo de vida da solicitação: nasce PENDING; o admin aprova (APPROVED)
+// ou recusa (REJECTED); aprovada pode ser concluída (FULFILLED) quando a
+// amostra é enviada / a bolsa é paga. REJECTED e FULFILLED são finais —
+// as transições válidas são impostas no serviço, não só neste enum.
+enum ProfessionalRequestStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  FULFILLED
+}
+
+// Resultado do processamento de cada webhook recebido: PROCESSED
+// (aplicado), IGNORED_OUT_OF_ORDER (evento mais antigo que o estado já
+// gravado; não regride o pedido) ou IGNORED_UNKNOWN_EVENT (evento que não
+// é de pedido; ignorado sem guardar o corpo).
+enum WebhookProcessingStatus {
+  PROCESSED
+  IGNORED_OUT_OF_ORDER
+  IGNORED_UNKNOWN_EVENT
+}
+
+// Identidade única de autenticação de todos os papéis. Nome, e-mail único
+// (é a chave de login, guardado normalizado em minúsculo), hash Argon2id da
+// senha (nunca a senha pura), papel e flag active (desativar preserva o
+// histórico; não há exclusão física no MVP). Relações: no máximo um perfil
+// de representante OU de profissional (1:1), sessões de refresh e as
+// solicitações que este usuário revisou como admin.
+model User {
+  id           String   @id @default(uuid()) @db.VarChar(36)
+  name         String   @db.VarChar(150)
+  email        String   @unique(map: "uq_users_email") @db.VarChar(254)
+  passwordHash String   @map("password_hash") @db.VarChar(255)
+  role         Role
+  active       Boolean  @default(true)
+  createdAt    DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt    DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  representative  Representative?
+  professional    Professional?
+  refreshSessions RefreshSession[]
+  reviewedRequests ProfessionalRequest[] @relation("RequestReviewer")
+
+  @@index([role, active], map: "idx_users_role_active")
+  @@map("users")
+}
+
+// Perfil 1:1 do usuário representante. WhatsApp opcional (contato
+// operacional). É dono da carteira: profissionais apontam para cá, e
+// pedidos/solicitações guardam o representativeId da época como fato
+// histórico. Restrict nas FKs impede apagar representante com histórico.
+model Representative {
+  id        String   @id @default(uuid()) @db.VarChar(36)
+  userId    String   @unique(map: "uq_representatives_user_id") @map("user_id") @db.VarChar(36)
+  whatsapp  String?  @db.VarChar(20)
+  createdAt DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "fk_representatives_user")
+  professionals Professional[]
+  orders        Order[]
+  requests      ProfessionalRequest[]
+
+  @@map("representatives")
+}
+
+// Perfil 1:1 do usuário profissional de saúde, sempre vinculado a um
+// representante (representativeId obrigatório — é a carteira dele).
+// WhatsApp e especialidade são operacionais; categoria + tipo/número/UF do
+// registro identificam o profissional no conselho dele, com unicidade do
+// trio (registrationType, registrationNumber, registrationState) para o
+// mesmo registro não ser cadastrado duas vezes. Tem cupons, pedidos
+// atribuídos e solicitações próprias.
+model Professional {
+  id                 String           @id @default(uuid()) @db.VarChar(36)
+  userId             String           @unique(map: "uq_professionals_user_id") @map("user_id") @db.VarChar(36)
+  representativeId   String           @map("representative_id") @db.VarChar(36)
+  whatsapp           String           @db.VarChar(20)
+  specialty          String           @db.VarChar(150)
+  professionalType   ProfessionalType @map("professional_type")
+  registrationType   RegistrationType @map("registration_type")
+  registrationNumber String           @map("registration_number") @db.VarChar(40)
+  registrationState  String           @map("registration_state") @db.VarChar(2)
+  createdAt          DateTime         @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt          DateTime         @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user           User           @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "fk_professionals_user")
+  representative Representative @relation(fields: [representativeId], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "fk_professionals_representative")
+  coupons        Coupon[]
+  orders         Order[]
+  requests       ProfessionalRequest[]
+
+  // O mesmo registro profissional não pode ser cadastrado duas vezes.
+  @@unique([registrationType, registrationNumber, registrationState], map: "uq_professionals_registration")
+  @@index([representativeId], map: "idx_professionals_representative")
+  @@index([professionalType], map: "idx_professionals_type")
+  @@map("professionals")
+}
+
+// Sessão de refresh: guarda só o hash SHA-256 do token. O token puro existe
+// apenas no cookie HttpOnly do navegador; um dump do banco não entrega sessão.
+// Sessão de refresh rotativo: guarda só o hash SHA-256 do token (único),
+// expiração e revogação. Cada uso revoga a sessão apresentada e cria outra;
+// reuso de token revogado derruba todas as sessões do usuário. Cascade:
+// apagar o usuário apaga as sessões (sessão não é histórico comercial).
+model RefreshSession {
+  id        String    @id @default(uuid()) @db.VarChar(36)
+  userId    String    @map("user_id") @db.VarChar(36)
+  tokenHash String    @unique(map: "uq_refresh_sessions_token_hash") @map("token_hash") @db.VarChar(64)
+  expiresAt DateTime  @map("expires_at") @db.DateTime(3)
+  revokedAt DateTime? @map("revoked_at") @db.DateTime(3)
+  createdAt DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt DateTime  @updatedAt @map("updated_at") @db.DateTime(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "fk_refresh_sessions_user")
+
+  @@index([userId, revokedAt], map: "idx_refresh_sessions_user_revoked")
+  @@index([expiresAt], map: "idx_refresh_sessions_expires")
+  @@map("refresh_sessions")
+}
+
+// Cupom criado manualmente na Yampi e registrado aqui. A atribuição de venda
+// usa yampiPromocodeId, porque o webhook de pedido traz `promocode_id`, não
+// necessariamente o código textual. Um profissional pode ter histórico de
+// mais de um cupom; `active` é operacional e não apaga atribuições passadas.
+// Cupom da Yampi registrado no BioFlovit e vinculado a um profissional.
+// code é o código textual (único, normalizado em maiúsculo) e
+// yampiPromocodeId é o promocode_id numérico da Yampi (único, BigInt): é
+// ELE que o webhook/importador usa para atribuir a venda, porque o pedido
+// traz promocode_id e não necessariamente o código. active é operacional:
+// cupom inativo continua atribuindo venda antiga e não apaga histórico.
+model Coupon {
+  id               String   @id @default(uuid()) @db.VarChar(36)
+  professionalId   String   @map("professional_id") @db.VarChar(36)
+  code             String   @unique(map: "uq_coupons_code") @db.VarChar(40)
+  yampiPromocodeId BigInt   @unique(map: "uq_coupons_yampi_promocode_id") @map("yampi_promocode_id")
+  active           Boolean  @default(true)
+  createdAt        DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt        DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  professional Professional @relation(fields: [professionalId], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "fk_coupons_professional")
+  orders       Order[]
+
+  @@index([professionalId, active], map: "idx_coupons_professional_active")
+  @@map("coupons")
+}
+
+// Pedido Yampi. A atribuição (coupon/professional/representative) é resolvida
+// no webhook ou no registro tardio do cupom e gravada no pedido: é um fato
+// histórico, não uma junção que muda sozinha se o cadastro mudar depois.
+// Pedido sem cupom conhecido fica sem atribuição — nunca atribuído por chute.
+// Pedido da Yampi, uma linha por yampiOrderId (único — é a chave de
+// idempotência do webhook e do importador). Guarda status (alias/nome como
+// vieram da Yampi), valores Decimal(12,2), datas do pedido/pagamento e a
+// atribuição resolvida (couponId/professionalId/representativeId, todos
+// opcionais: pedido sem cupom conhecido fica sem dono, visível ao admin, e
+// pode ser atribuído depois no registro tardio do cupom). promocodeId é o
+// promocode_id bruto do pedido, guardado mesmo sem cupom correspondente —
+// é ele que permite a atribuição tardia. merchantId/merchantAlias
+// identificam a loja de origem. Nenhum dado do comprador é guardado.
+model Order {
+  id                 String    @id @default(uuid()) @db.VarChar(36)
+  yampiOrderId       BigInt    @unique(map: "uq_orders_yampi_order_id") @map("yampi_order_id")
+  yampiOrderNumber   String    @map("yampi_order_number") @db.VarChar(40)
+  merchantId         BigInt?   @map("merchant_id")
+  merchantAlias      String?   @map("merchant_alias") @db.VarChar(120)
+  statusAlias        String    @map("status_alias") @db.VarChar(80)
+  statusName         String?   @map("status_name") @db.VarChar(150)
+  promocodeId        BigInt?   @map("promocode_id")
+  couponId           String?   @map("coupon_id") @db.VarChar(36)
+  professionalId     String?   @map("professional_id") @db.VarChar(36)
+  representativeId   String?   @map("representative_id") @db.VarChar(36)
+  valueTotal         Decimal   @map("value_total") @db.Decimal(12, 2)
+  valueProducts      Decimal   @default(0) @map("value_products") @db.Decimal(12, 2)
+  valueShipment      Decimal   @default(0) @map("value_shipment") @db.Decimal(12, 2)
+  valueDiscount      Decimal   @default(0) @map("value_discount") @db.Decimal(12, 2)
+  // Registrado em order.paid ou transação `paid`; nunca apagado quando o
+  // pedido avança para envio/entrega. Total vendido = paidAt preenchido e
+  // status atual diferente de cancelled/refused.
+  paidAt             DateTime? @map("paid_at") @db.DateTime(3)
+  orderedAt          DateTime  @map("ordered_at") @db.DateTime(3)
+  // updated_at do recurso na Yampi do último evento aplicado. É o relógio
+  // que impede um evento fora de ordem de fazer o pedido regredir.
+  lastSourceUpdateAt DateTime  @map("last_source_update_at") @db.DateTime(3)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.DateTime(3)
+
+  coupon         Coupon?         @relation(fields: [couponId], references: [id], onDelete: SetNull, onUpdate: Cascade, map: "fk_orders_coupon")
+  professional   Professional?   @relation(fields: [professionalId], references: [id], onDelete: SetNull, onUpdate: Cascade, map: "fk_orders_professional")
+  representative Representative? @relation(fields: [representativeId], references: [id], onDelete: SetNull, onUpdate: Cascade, map: "fk_orders_representative")
+  items          OrderItem[]
+
+  @@index([promocodeId], map: "idx_orders_promocode")
+  @@index([couponId], map: "idx_orders_coupon")
+  @@index([professionalId, orderedAt], map: "idx_orders_professional_ordered")
+  @@index([representativeId, orderedAt], map: "idx_orders_representative_ordered")
+  @@index([paidAt, statusAlias], map: "idx_orders_paid_status")
+  @@index([orderedAt], map: "idx_orders_ordered_at")
+  @@index([yampiOrderNumber], map: "idx_orders_number")
+  @@map("orders")
+}
+
+// Item do pedido (título, SKU, quantidade, preço unitário Decimal).
+// yampiItemId identifica o item na Yampi; a unicidade (orderId,
+// yampiItemId) impede duplicar item em reprocessamento. Cascade: item não
+// existe sem o pedido; em atualização, os itens são substituídos em
+// transação junto com o pedido.
+model OrderItem {
+  id          String   @id @default(uuid()) @db.VarChar(36)
+  orderId     String   @map("order_id") @db.VarChar(36)
+  yampiItemId BigInt?  @map("yampi_item_id")
+  title       String   @db.VarChar(500)
+  sku         String?  @db.VarChar(120)
+  quantity    Int      @default(1)
+  unitPrice   Decimal  @default(0) @map("unit_price") @db.Decimal(12, 2)
+  createdAt   DateTime @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.DateTime(3)
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Cascade, onUpdate: Cascade, map: "fk_order_items_order")
+
+  @@unique([orderId, yampiItemId], map: "uq_order_items_order_yampi_item")
+  @@index([orderId], map: "idx_order_items_order")
+  @@map("order_items")
+}
+
+// Auditoria e idempotência do webhook. `bodyHash` é o SHA-256 dos bytes
+// brutos recebidos (reenvio idêntico é duplicata). `payload` é o payload
+// MINIMIZADO, reconstruído pelo parser a partir dos campos do pedido — o
+// corpo bruto, com dados do comprador, nunca é persistido.
+// Auditoria e idempotência dos webhooks: bodyHash único (SHA-256 dos
+// bytes brutos) faz reenvio idêntico ser reconhecido como duplicata sem
+// reprocessar; eventType/yampiOrderId/status dizem o que chegou e o que
+// foi feito; payload é a versão MINIMIZADA reconstruída pelo parser — o
+// corpo bruto, com dados do comprador, nunca é persistido. receivedAt /
+// processedAt registram chegada e processamento.
+model WebhookEvent {
+  id           String                  @id @default(uuid()) @db.VarChar(36)
+  bodyHash     String                  @unique(map: "uq_webhook_events_body_hash") @map("body_hash") @db.VarChar(64)
+  eventType    String                  @map("event_type") @db.VarChar(80)
+  yampiOrderId BigInt?                 @map("yampi_order_id")
+  status       WebhookProcessingStatus
+  payload      Json
+  receivedAt   DateTime                @default(now()) @map("received_at") @db.DateTime(3)
+  processedAt  DateTime?               @map("processed_at") @db.DateTime(3)
+  createdAt    DateTime                @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt    DateTime                @updatedAt @map("updated_at") @db.DateTime(3)
+
+  @@index([yampiOrderId, receivedAt], map: "idx_webhook_events_order_received")
+  @@index([eventType, status], map: "idx_webhook_events_type_status")
+  @@map("webhook_events")
+}
+
+// Solicitação do profissional: amostra de produto (SAMPLE) ou bolsa para
+// congresso/evento (CONGRESS). representativeId é snapshot do vínculo no
+// momento do pedido, como a atribuição de Order: se o profissional trocar
+// de representante depois, o histórico de quem recebeu a solicitação não
+// muda sozinho. Valor da bolsa em centavos inteiros, nunca float.
+// Solicitação do profissional: SAMPLE usa productName/quantity/notes;
+// CONGRESS usa eventName/eventDate (data pura)/eventLocation/
+// requestedAmountCents (centavos inteiros, nunca float)/justification.
+// Nasce PENDING. representativeId é snapshot do vínculo no momento do
+// pedido — registro histórico, NÃO acesso: quem lista e revisa é somente
+// o admin; o representante não vê solicitações. reviewedById/reviewedAt/
+// reviewNote guardam quem revisou, quando e a observação da decisão.
+model ProfessionalRequest {
+  id                   String                    @id @default(uuid()) @db.VarChar(36)
+  professionalId       String                    @map("professional_id") @db.VarChar(36)
+  representativeId     String                    @map("representative_id") @db.VarChar(36)
+  type                 ProfessionalRequestType
+  status               ProfessionalRequestStatus @default(PENDING)
+  // SAMPLE
+  productName          String?                   @map("product_name") @db.VarChar(200)
+  quantity             Int?
+  notes                String?                   @db.VarChar(1000)
+  // CONGRESS
+  eventName            String?                   @map("event_name") @db.VarChar(200)
+  eventDate            DateTime?                 @map("event_date") @db.Date
+  eventLocation        String?                   @map("event_location") @db.VarChar(200)
+  requestedAmountCents Int?                      @map("requested_amount_cents")
+  justification        String?                   @db.VarChar(2000)
+  // Revisão (somente admin; representante não acessa solicitações)
+  reviewNote           String?                   @map("review_note") @db.VarChar(1000)
+  reviewedById         String?                   @map("reviewed_by_id") @db.VarChar(36)
+  reviewedAt           DateTime?                 @map("reviewed_at") @db.DateTime(3)
+  createdAt            DateTime                  @default(now()) @map("created_at") @db.DateTime(3)
+  updatedAt            DateTime                  @updatedAt @map("updated_at") @db.DateTime(3)
+
+  professional   Professional   @relation(fields: [professionalId], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "fk_requests_professional")
+  representative Representative @relation(fields: [representativeId], references: [id], onDelete: Restrict, onUpdate: Cascade, map: "fk_requests_representative")
+  reviewedBy     User?          @relation("RequestReviewer", fields: [reviewedById], references: [id], onDelete: SetNull, onUpdate: Cascade, map: "fk_requests_reviewer")
+
+  @@index([professionalId, createdAt], map: "idx_requests_professional_created")
+  @@index([representativeId, status], map: "idx_requests_representative_status")
+  @@index([status, type], map: "idx_requests_status_type")
+  @@map("professional_requests")
+}

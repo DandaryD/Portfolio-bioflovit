@@ -1,0 +1,111 @@
+/*
+ * Tema global do BioFlovit — importado uma única vez pelo layout raiz
+ * (app/layout.tsx) e válido para login e os três painéis (admin,
+ * representante e profissional de saúde).
+ * Base: Tailwind CSS v4 com tokens no padrão shadcn/ui. Não há tema
+ * escuro: a paleta clara e sóbria prioriza leitura de tabelas e
+ * formulários em uso prolongado, inclusive no celular.
+ */
+
+@import "tailwindcss";
+
+/*
+ * Tokens no padrão shadcn/ui (Tailwind CSS v4).
+ * Paleta sóbria para uso operacional diário: fundo neutro claro, texto
+ * ardósia escuro e um único acento verde-azulado. Sem gradientes nem
+ * enfeites que prejudiquem leitura de tabelas e formulários.
+ */
+/*
+ * Variáveis de cor em OKLCH (espaço perceptualmente uniforme): pares
+ * fundo/texto de cada superfície (página, cartão, popover), cor primária
+ * verde-azulada das ações principais, secundária/apagada/destaque para
+ * apoio, destrutiva para erros e exclusões, bordas/entradas/anel de foco
+ * e o conjunto próprio da barra lateral escura (sidebar) dos painéis.
+ * Trocar o tema do sistema inteiro é trocar estes valores.
+ */
+:root {
+  --radius: 0.5rem;
+  --background: oklch(0.985 0.002 240);
+  --foreground: oklch(0.21 0.02 255);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.21 0.02 255);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.21 0.02 255);
+  --primary: oklch(0.42 0.09 185);
+  --primary-foreground: oklch(0.99 0.005 185);
+  --secondary: oklch(0.95 0.006 240);
+  --secondary-foreground: oklch(0.28 0.02 255);
+  --muted: oklch(0.955 0.005 240);
+  --muted-foreground: oklch(0.47 0.02 255);
+  --accent: oklch(0.94 0.015 185);
+  --accent-foreground: oklch(0.32 0.06 185);
+  --destructive: oklch(0.55 0.2 27);
+  --destructive-foreground: oklch(0.99 0.005 27);
+  --border: oklch(0.9 0.008 240);
+  --input: oklch(0.86 0.01 240);
+  --ring: oklch(0.55 0.09 185);
+  --sidebar: oklch(0.23 0.025 230);
+  --sidebar-foreground: oklch(0.93 0.008 230);
+  --sidebar-muted: oklch(0.72 0.015 230);
+  --sidebar-accent: oklch(0.32 0.04 200);
+  --sidebar-border: oklch(0.33 0.025 230);
+}
+
+/*
+ * Ponte com o Tailwind CSS v4: expõe os tokens acima como utilitários
+ * (bg-background, text-muted-foreground, bg-sidebar, ring-ring etc.),
+ * define a escala de raios de borda derivada de --radius e a fonte
+ * sans-serif do sistema operacional (sem baixar fonte externa: carrega
+ * rápido e combina com o uso operacional diário dos painéis).
+ */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-muted: var(--sidebar-muted);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-border: var(--sidebar-border);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: ui-sans-system, system-ui, -apple-system, "Segoe UI", Roboto,
+    "Helvetica Neue", Arial, sans-serif;
+}
+
+/*
+ * Camada base: padrões aplicados ao documento inteiro.
+ * - toda borda usa o token --border por padrão;
+ * - o corpo usa fundo/texto/fonte do tema, com suavização de fonte;
+ * - foco visível (teclado) ganha contorno na cor do anel de foco,
+ *   reforço de acessibilidade além do foco próprio de cada controle.
+ */
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+  :focus-visible {
+    @apply outline-ring outline-2 outline-offset-2;
+  }
+}
