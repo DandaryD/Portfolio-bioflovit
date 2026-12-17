@@ -154,6 +154,16 @@ Regras:
   `OTHER`. CRM não é universal.
 - `(registrationType, registrationNumber, registrationState)` é único.
 
+Na criação (`POST /professionals` por admin ou representante), a API envia
+e-mail de boas-vindas para o próprio e-mail de login do profissional, com
+endereço do sistema (`APP_URL`), e-mail de login e a senha provisória
+definida no cadastro, orientando a troca no primeiro acesso. O envio usa
+SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`,
+`MAIL_FROM`); sem configuração ou com falha de envio, o cadastro é mantido
+e a resposta traz `welcomeEmail: "sent" | "not_configured" | "failed"`.
+A senha provisória nunca é logada nem persistida em texto puro (só
+Argon2id). Edição de cadastro não envia e-mail.
+
 A forma aceita por `PATCH /professionals/:id` foi conferida contra o DTO na
 revisão de integração: campos cadastrais da criação sem senha/cupom, mais
 `active`, e `representativeId` só com efeito para o admin.

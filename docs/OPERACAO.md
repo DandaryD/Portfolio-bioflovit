@@ -147,3 +147,17 @@ em pedidos recebidos na janela.
 
 Não declarar causa raiz sem log, resposta ou reprodução. Separar fato,
 hipótese e próximo teste.
+
+## E-mail de boas-vindas do profissional (SMTP)
+
+Para ativar o envio automático ao criar o login do profissional, definir nas
+variáveis do servidor da API: `SMTP_HOST`, `SMTP_PORT` (padrão 587),
+`SMTP_SECURE` (`true` para TLS direto, ex. porta 465; `false` para
+STARTTLS, ex. 587), `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` (remetente,
+ex. `BioFlovit <nao-responda@exemplo.com>`) e, se o endereço público mudar,
+`APP_URL` (padrão de exemplo `https://sistema.exemplo.com`). Sem
+`SMTP_HOST` ou `MAIL_FROM`, o cadastro funciona e o e-mail é pulado com
+registro em log; falha de envio também não desfaz o cadastro e aparece como
+`welcomeEmail: "failed"` na resposta da criação. A senha provisória só vai
+no e-mail para o próprio profissional; nunca em log. Recomenda-se caixa
+remetente do domínio com SPF/DKIM configurados para não cair em spam.
