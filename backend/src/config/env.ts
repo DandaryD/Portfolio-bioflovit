@@ -52,6 +52,15 @@ export interface AppEnv {
   YAMPI_ALIAS: string | null;
   YAMPI_USER_TOKEN: string | null;
   YAMPI_USER_SECRET_KEY: string | null;
+  // E-mail de boas-vindas: APP_URL é o link enviado ao profissional e o
+  // SMTP é opcional (sem host/remetente o envio é pulado, sem erro).
+  APP_URL: string;
+  SMTP_HOST: string | null;
+  SMTP_PORT: number;
+  SMTP_SECURE: boolean;
+  SMTP_USER: string | null;
+  SMTP_PASSWORD: string | null;
+  MAIL_FROM: string | null;
 }
 
 /**
@@ -200,6 +209,16 @@ export function validateEnv(raw: Record<string, unknown>): AppEnv {
     errors.push('YAMPI_API_BASE_URL inválida');
   }
 
+  const appUrl = (text(raw, 'APP_URL') ?? 'https://sistema.exemplo.com').replace(/\/+$/, '');
+  try {
+    const url = new URL(appUrl);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+      errors.push('APP_URL deve ser uma URL http(s)');
+    }
+  } catch {
+    errors.push('APP_URL inválida');
+  }
+
   const env: AppEnv = {
     NODE_ENV: nodeEnv as AppEnv['NODE_ENV'],
     PORT: integer(raw, 'PORT', 3001, 1, 65535, errors),
@@ -240,6 +259,15 @@ export function validateEnv(raw: Record<string, unknown>): AppEnv {
     YAMPI_ALIAS: yampiAlias,
     YAMPI_USER_TOKEN: yampiToken,
     YAMPI_USER_SECRET_KEY: yampiSecretKey,
+    APP_URL: appUrl,
+    // SMTP opcional: sem SMTP_HOST/MAIL_FROM o e-mail de boas-vindas é
+    // pulado com log, sem derrubar cadastro nem a API.
+    SMTP_HOST: text(raw, 'SMTP_HOST') ?? null,
+    SMTP_PORT: integer(raw, 'SMTP_PORT', 587, 1, 65535, errors),
+    SMTP_SECURE: boolean(raw, 'SMTP_SECURE', false, errors),
+    SMTP_USER: text(raw, 'SMTP_USER') ?? null,
+    SMTP_PASSWORD: text(raw, 'SMTP_PASSWORD') ?? null,
+    MAIL_FROM: text(raw, 'MAIL_FROM') ?? null,
   };
 
   if (errors.length > 0) {
