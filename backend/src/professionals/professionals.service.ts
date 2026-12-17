@@ -10,7 +10,9 @@
  * de um representante, tem login próprio (usuário PROFESSIONAL), WhatsApp,
  * especialidade, tipo de profissional e registro (conselho, número e UF,
  * sem exigir um conselho único para todas as categorias) e pode nascer com
- * o cupom inicial da Yampi já atribuindo vendas pendentes.
+ * o cupom inicial da Yampi já atribuindo vendas pendentes. Ao criar o
+ * login, dispara o e-mail de boas-vindas com login e senha provisória
+ * para o próprio e-mail do profissional (ver src/mail).
  *
  * Regras centrais: e-mail e registro únicos, representante só opera na
  * própria carteira (e nunca transfere profissional para outro), admin pode
@@ -25,6 +27,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import type { Prisma, RegistrationType } from '@prisma/client';
 import type { AuthenticatedUser } from '../auth/auth.types';
@@ -40,6 +43,7 @@ import {
   assertCouponAvailable,
   attributeUnassignedOrders,
 } from '../coupons/coupon-attribution';
+import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   CreateProfessionalDto,
@@ -55,7 +59,11 @@ import {
  */
 @Injectable()
 export class ProfessionalsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // Opcional para os testes de domínio poderem montar o service sem SMTP.
+    @Optional() private readonly mail?: MailService,
+  ) {}
 
   /**
    * Listagem escopada: representante é forçado à própria carteira e os
@@ -183,7 +191,20 @@ export class ProfessionalsService {
       }
       return professional.id;
     });
-    return serializeProfessional(await this.findOrFail(id));
+    // Boas-vindas com login e senha provisória, para o próprio e-mail do
+    // profissional. Fora da transação e sem poder derrubar o cadastro:
+    // sem SMTP ou com falha de envio, o status volta na resposta.
+    const welcomeEmail = this.mail
+      ? await this.mail.sendProfessionalWelcome({
+          name: dto.name,
+          email: dto.email,
+          initialPassword: dto.password,
+        })
+      : 'not_configured';
+    return {
+      ...serializeProfessional(await this.findOrFail(id)),
+      welcomeEmail,
+    };
   }
 
   /** Leitura individual escopada (ver findVisible): fora do escopo, 404. */
